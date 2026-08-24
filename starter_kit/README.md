@@ -1,137 +1,144 @@
-# LoomQ Starter Kit v1.1.0
+# LoomQ · 证据驱动的量子通用层
 
-本工具包定义参赛提交协议，并提供公开自测。它不包含正式评分器、隐藏答案、Mock 得分路径或任何 Level 的参考解答。
+> 让跨界创作者、教育者和第一次接触量子计算的人，在 5 分钟内完成一个**能解释、能验证、能迁移**的量子实验。
 
-## 提交结构
+LoomQ 不是把三个 SDK 包在三个 `if` 里。它先把 OpenQASM 2.0 解析为类型化中间表示，再由同一 IR 生成 SpinQ OpenQASM 2、OriginIR 和 Braket OpenQASM 3。自然语言智能体也不能绕过这条可信路径：模型提出结构化意图后，本地解析器、官方后端能力表和状态向量模拟器会先验证，再回答用户。
 
-```text
-starter_kit/
-├── __init__.py
-├── VERSION
-├── CHANGELOG.md
-├── submission.yaml
-├── adapter.py
-├── llm_client.py
-├── l2_policy.json
-├── evaluator.py
-├── prepare_submission.py
-├── riscv_emulator.py
-├── backend_capabilities.md
-├── backend_capabilities.json
-├── QUANTUM_101.md
-├── gate_identities.md
-├── target_ir_contract.md
-├── requirements.txt
-├── Dockerfile
-├── evidence/
-│   ├── README.md
-│   └── files/                # 可选附件
-├── circuits/
-│   ├── bell.qasm
-│   └── ghz3.qasm
-└── examples/
-```
+## 完成范围
 
-在正式 fork 中，本 `starter_kit/` 目录就是构建与评测根目录，必须保留并填写 `submission.yaml`，同时提供 `adapter.py`。非 Python 项目可以在 `adapter.py` 中通过 `subprocess` 调用自己的 CLI 或二进制。
+| 模块 | 交付 | 验证状态 |
+|---|---|---|
+| L1 | 12 门完整解析、三目标 IR、统一结果 Schema、无噪声状态向量模拟 | 公开 6/6；80 组随机电路三端往返 |
+| L2 | `agent_chat` 真实 OpenAI-compatible 调用、结构化计划、语法/语义自检、确定性后端筛选 | 本地兼容端点与三类任务测试通过 |
+| L2 UX | 无依赖 Web UI + CLI、概率图、概念解释、错误恢复、移动端与键盘支持 | 桌面/390px 浏览器实测通过 |
+| L3 | 递归下降解析、嵌套 `if/else`、表达式、RISC-V 代码生成 | 80 组程序、320 个测量分支穷举通过 |
+| Bonus | 32 位 RISC-V `custom-0` 量子指令、解码执行、测量坍缩、端到端编译 | Bell 100 种种子关联性 + CCX 测试通过 |
 
-目录名使用下划线，因此从 fork 根目录编写测试时可以按标准 Python 包导入：
+真机证据必须来自赛程窗口内真实平台 job ID。本仓库**不伪造、不把本地模拟器冒充真机**；申请真机分时按 [`evidence/README.md`](evidence/README.md) 补入可追溯材料。
 
-```python
-from starter_kit import adapter
-```
+## 60 秒开始
 
-## 环境
-
-公开 evaluator 只使用 Python 标准库，无需安装依赖。推荐 Python 3.10，与官方基础镜像一致（spinqit 最高只提供 cp310 wheel）：
+Python 3.10+，核心运行与测试均只用标准库。
 
 ```bash
-python3 evaluator.py --level l1 --target spinq,originq --json-out report.json
+cd starter_kit
+
+# 无账号、无 API Key：看懂第一个 Bell 纠缠实验
+python3 -m loomq demo
+
+# 启动可视化实验台，然后打开 http://127.0.0.1:8765
+python3 -m loomq serve
+
+# 完整本地验收（L1 + L3 + 随机/穷举/L2 假服务测试）
+python3 verify_submission.py
 ```
 
-参赛项目使用第三方 SDK 时，必须把依赖写入 `requirements.txt` 并精确锁定版本，例如 `package==1.2.3`。不要提交 `package>=1.2`，正式评测不会替参赛队选择依赖版本。
-
-也可以先验证基础容器：
+运行自己的电路：
 
 ```bash
-docker build -t loomq-submission .
-docker run --rm loomq-submission
+python3 -m loomq run circuits/ghz3.qasm --target braket --shots 8192
 ```
 
-## Adapter 契约
+## 使用智能体
 
-L1 必须实现：
-
-```python
-def transpile(qasm_str: str, target: str) -> str: ...
-def run(qasm_str: str, target: str, shots: int) -> dict: ...
-```
-
-`transpile()` 的三个目标格式不是任意字符串，规范子集见 `target_ir_contract.md`。正式评测会由组织方解析并模拟返回的目标 IR。
-
-L2、L3 为可选接口：
-
-```python
-def agent_chat(prompt: str) -> str: ...
-def compile_hybrid(hybrid_qasm_str: str) -> tuple[list, str]: ...
-```
-
-未参赛的 Level 保持 `NotImplementedError`，并在 `submission.yaml` 中标为 `false`。Starter Kit 原样运行会失败，这是预期行为，也确保原样提交不会获得功能分。
-
-## 公开自测
-
-```bash
-# 默认只测试 submission.yaml 中声明为 true 的 Level
-python3 evaluator.py --json-out report.json
-
-# 单独测试
-python3 evaluator.py --level l1 --target spinq,originq,braket
-python3 evaluator.py --level l2
-python3 evaluator.py --level l3
-```
-
-退出码：全部公开测试通过为 `0`，存在失败为 `1`。`report.json` 只表示公开契约自测结果，不是正式分数。
-
-正式评测由组织方在隔离环境运行：每个 case 使用独立进程、私有随机种子和私有期望值；提交进程不会获得理想分布文件。组织方还会分别验证目标原生 IR、真机证据、架构与交互体验。
-
-## 最终提交
-
-截止时间为 **2026-08-25 12:00 UTC+8**。先在 fork 根目录运行：
-
-```bash
-python3 starter_kit/prepare_submission.py --team-id <GITHUB_USERNAME>
-```
-
-当前不使用预登记队伍名单。每队指定一个 GitHub 提交账号，该账号的用户名就是 Team ID；fork 必须归该账号所有，并由同一账号创建最终提交 Issue。其他成员仍可作为协作者参与开发。预检通过后，在上游 `QAIDAO/LoomQ-2026` 的“LoomQ 最终提交” Issue Form 中填写输出的 fork 地址和 40 位 commit SHA。出现 `submission:accepted` 标签与归档哈希回执后才算提交成功。更新代码后必须新建 Issue，截止前最后一次有效提交生效。
-
-如申报 L1 真机、L2 交互体验、工程与产品化或 Bonus，只需填写 [`evidence/README.md`](evidence/README.md)。截图、原始结果或图表可以统一放入 `evidence/files/`。证据必须随最终 commit 归档；未提交某项证据只影响对应人工分，不影响自动评分。
-
-## L2 统一模型与环境变量
-
-正式 L2 客观评测统一使用 DeepSeek `deepseek-v4-flash`，最终答案仍由确定性的官方测试判定，不使用 LLM 充当裁判。组委会在赛前**不提供 API 地址、API Key、代理或调用额度**。选手本地可使用自己的 DeepSeek API，也可使用其他 OpenAI-compatible 服务调试；组委会只保证正式 DeepSeek 环境下的结果。
-
-`agent_chat(prompt: str) -> str` 接口不变。实现不得硬编码 URL、Key 或模型名，必须读取：
-
-| 环境变量 | 含义 |
-|---|---|
-| `LOOMQ_LLM_BASE_URL` | OpenAI-compatible API 根地址 |
-| `LOOMQ_LLM_API_KEY` | 当前运行凭证 |
-| `LOOMQ_LLM_MODEL` | 当前模型；正式评测为 `deepseek-v4-flash` |
-| `LOOMQ_LLM_TIMEOUT_SECONDS` | 单次请求超时 |
-
-正式限制为每个 case 时限 120 秒；两组固定私有种子共 12 个 case。机器可读版本见 `l2_policy.json`。
-
-`llm_client.py` 是可选的无依赖传输示例，不包含 Prompt、Agent 策略或参考答案。使用自己的 DeepSeek Key 调试时可设置：
+L2 严格读取组委会规定的环境变量，不硬编码服务、模型或密钥：
 
 ```bash
 export LOOMQ_LLM_BASE_URL=https://api.deepseek.com
 export LOOMQ_LLM_API_KEY=<YOUR_OWN_KEY>
 export LOOMQ_LLM_MODEL=deepseek-v4-flash
 export LOOMQ_LLM_TIMEOUT_SECONDS=120
-python3 evaluator.py --level l2
+
+python3 -m loomq ask '生成一个 5 比特 GHZ 态并进行全测量'
 ```
 
-缺少配置时应立即失败，错误信息不得包含任何 Key。正式评测时，组委会将统一注入 DeepSeek 模型服务及调用预算；评测环境不保证能够访问其他外部网络服务。若参加 L2，请把 `submission.yaml` 中的 `levels.l2` 与 `network.required_for_l2` 同时改为 `true`；`allowed_hosts` 不用于申请正式评测中的任意公网访问。
+模型不是执行真相源。完整闭环是：
 
-## 版本政策
+```mermaid
+flowchart LR
+    U["用户自然语言"] --> M["模型：结构化意图"]
+    M --> T{"任务类型"}
+    T -->|电路| P["QASM 严格解析"]
+    P --> S["状态向量语义验证"]
+    S -->|失败诊断| M
+    T -->|后端| C["官方能力表确定性筛选"]
+    S --> A["可解释回答"]
+    C --> A
+```
 
-合同版本为 `1.0`。开赛后，`1.x` 只允许增加向后兼容的文档、诊断信息和公开测试，不改变已有接口语义；破坏性修改必须发布新的合同版本并为旧版保留评测通道。
+## 架构为什么可信
+
+```mermaid
+flowchart TD
+    Q["OpenQASM 2.0"] --> Parser["严格解析 + 类型/边界检查"]
+    Parser --> IR["单一 LoomQ Circuit IR"]
+    IR --> SP["SpinQ QASM 2 emitter"]
+    IR --> OR["OriginIR emitter"]
+    IR --> BR["Braket QASM 3 emitter"]
+    SP --> TV["目标 IR 独立回译"]
+    OR --> TV
+    BR --> TV
+    TV --> EQ["测量分布等价验证"]
+    IR --> SIM["状态向量模拟 + little bit order"]
+```
+
+关键不变量：
+
+- 只接受题面 12 门，参数表达式通过受限 AST 求值，拒绝任意代码执行。
+- 多寄存器统一展平，但目标输出和 `c[n-1]…c[0]` 位序保持可追溯。
+- 三个 emitter 只读同一个 IR；目标 IR 验证器会重新解析文本边界。
+- 模拟后检查归一化，使用最大余数法把精确概率转为恰好等于 `shots` 的整数 counts。
+- Hybrid-QASM 用真实语法树编译；临时寄存器最终清零，不污染用户 `r1..r9` 结果。
+
+更完整的设计见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，科学与开源依据见 [`docs/RESEARCH.md`](docs/RESEARCH.md)，测试证据见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
+
+## CLI
+
+```text
+python3 -m loomq demo
+python3 -m loomq run FILE [--target spinq|originq|braket] [--shots N]
+python3 -m loomq ask '自然语言任务'
+python3 -m loomq serve [--host 127.0.0.1] [--port 8765]
+python3 -m loomq riscv FILE
+```
+
+## 自定义量子 RISC-V
+
+LoomQ 使用标准 RISC-V `custom-0` 主 opcode `0x0B`，定义 `QH/QX/QS/QT/QCX/QSWAP/QCCX/QMEASURE`。它不是文本占位符：`riscv_emulator.py` 会从 `.word 0x????????` 解码 32 位字段、演化量子态，并在测量时按 Born 概率坍缩。
+
+```bash
+python3 -m loomq riscv circuits/bell.qasm
+python3 -m unittest tests.test_quantum_riscv -v
+```
+
+编码规范见 [`docs/QUANTUM_RISCV_SPEC.md`](docs/QUANTUM_RISCV_SPEC.md)。
+
+## 目录
+
+```text
+adapter.py                    大赛固定接口
+loomq/
+  ir.py                       OpenQASM 2 parser + typed IR
+  emitters.py                 三目标代码生成
+  simulator.py                状态向量与统一结果
+  verification.py             独立目标 IR 回译验证
+  agent.py                    LLM 计划 + 本地工具闭环
+  hybrid.py                   Hybrid-QASM parser/compiler
+  quantum_riscv.py            custom-0 编解码与 QASM 汇编
+  cli.py / web.py             零基础入口
+  web_assets/                 本地静态 UI，无 CDN
+tests/                        随机、穷举、集成与 UI API 测试
+docs/                         规划、架构、研究、验证、指令规范
+```
+
+## 明确边界
+
+- L1 本地参考模拟器上限 20 比特，适合本题隐藏电路；后端能力表中的更高上限是平台能力，不代表本地状态向量能无成本扩展到同样规模。
+- L1 `run` 要求测量位于电路末端；这是题面直线电路与 Base Profile 的可审计边界。
+- L2 正式评分必须由组委会注入模型服务；没有 `LOOMQ_LLM_*` 时立即给出不含密钥的错误。
+- Web UI 默认只监听 `127.0.0.1`，不上传 QASM，不读取浏览器存储。
+- 本提交没有声称任何真机 job；真机加分取决于外部平台注册、额度、排队与可核验回执。
+
+## 为谁而做
+
+LoomQ 首先服务三类原本会被“SDK 黑话”挡住的人：需要把创意变成实验的跨界创作者；需要用可视化解释概率与纠缠的教师/学习者；以及使用键盘、窄屏或辅助技术的用户。界面用“意图—验证—结果”替代“先装三套 SDK—先学三种方言”，同时保留可展开的原始 IR，让易用性不以牺牲可审计性为代价。

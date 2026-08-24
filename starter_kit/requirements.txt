@@ -1,5 +1,2 @@
-# Public evaluator baseline: no third-party dependencies.
-# Add project dependencies below and pin every version exactly, for example:
-# amazon-braket-sdk==<tested-version>
-# spinqit==<tested-version>
-# pyqpanda==<tested-version>
+# LoomQ core, UI, tests and L2 transport use only Python 3.10 standard library.
+# Intentionally no third-party runtime dependencies.

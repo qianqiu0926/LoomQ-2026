@@ -6,16 +6,28 @@ LoomQ 量子接入平权计划 - 轻量级 RISC-V 寄存器与控制流模拟器
 支持基础的通用寄存器操作和控制流分支跳转指令，无需选手配置重型 QEMU。
 """
 
+import cmath
+import math
+import random
 from typing import Dict, List, Tuple, Any
 
+try:
+    from .loomq.quantum_riscv import decode as decode_quantum_instruction
+except ImportError:
+    from loomq.quantum_riscv import decode as decode_quantum_instruction
+
 class TinyRISCVEmulator:
-    def __init__(self):
+    def __init__(self, seed: int = 0):
         # 32个通用寄存器 x0 - x31，x0 恒为 0
         self.registers = [0] * 32
         self.pc = 0
         self.labels: Dict[str, int] = {}
         self.instructions: List[Tuple[str, List[str]]] = []
         self.max_steps = 1000  # 防止死循环
+        self.seed = seed
+        self.random = random.Random(seed)
+        self.quantum_qubits = 0
+        self.quantum_state: List[complex] = [1 + 0j]
 
     def set_register(self, reg: str, value: int):
         idx = self._parse_reg_idx(reg)
@@ -43,6 +55,9 @@ class TinyRISCVEmulator:
         self.labels = {}
         self.pc = 0
         self.registers = [0] * 32
+        self.random = random.Random(self.seed)
+        self.quantum_qubits = 0
+        self.quantum_state = [1 + 0j]
         
         lines = asm_code.split("\n")
         temp_instructions = []
@@ -70,10 +85,15 @@ class TinyRISCVEmulator:
                 self.labels[label_name] = len(temp_instructions)
                 line = parts[1].strip()
             
-            # 解析指令和参数
+            # .qinit is an assembler directive, not an executable opcode.
             tokens = line.replace(",", " ").split()
             op = tokens[0].lower()
             args = tokens[1:]
+            if op == ".qinit":
+                if len(args) != 1:
+                    raise ValueError(".qinit requires one qubit-count argument")
+                self._initialize_quantum(int(args[0], 0))
+                continue
             temp_instructions.append((op, args))
             
         self.instructions = temp_instructions
@@ -136,6 +156,11 @@ class TinyRISCVEmulator:
                 if label not in self.labels:
                     raise ValueError(f"未定义的跳转标签: {label}")
                 next_pc = self.labels[label]
+
+            elif op == ".word":
+                if len(args) != 1:
+                    raise ValueError(".word requires exactly one encoded instruction")
+                self._execute_quantum_word(int(args[0], 0))
                 
             else:
                 raise ValueError(f"不支持的指令操作: {op}")
@@ -148,6 +173,85 @@ class TinyRISCVEmulator:
             if val != 0:
                 result[f"x{idx}"] = val
         return result
+
+    def _initialize_quantum(self, qubits: int):
+        if qubits <= 0 or qubits > 20:
+            raise ValueError(".qinit supports 1..20 qubits")
+        self.quantum_qubits = qubits
+        self.quantum_state = [0j] * (1 << qubits)
+        self.quantum_state[0] = 1 + 0j
+
+    def _require_qubit(self, index: int):
+        if self.quantum_qubits <= 0:
+            raise ValueError("quantum custom instruction requires a preceding .qinit")
+        if not 0 <= index < self.quantum_qubits:
+            raise ValueError(f"quantum index q[{index}] is out of range")
+
+    def _quantum_single(self, qubit: int, matrix):
+        self._require_qubit(qubit)
+        mask = 1 << qubit
+        for basis in range(len(self.quantum_state)):
+            if basis & mask:
+                continue
+            other = basis | mask
+            low, high = self.quantum_state[basis], self.quantum_state[other]
+            self.quantum_state[basis] = matrix[0][0] * low + matrix[0][1] * high
+            self.quantum_state[other] = matrix[1][0] * low + matrix[1][1] * high
+
+    def _execute_quantum_word(self, word: int):
+        instruction = decode_quantum_instruction(word)
+        q0, q1 = instruction.q0, instruction.q1
+        if instruction.name == "qh":
+            scale = 1 / math.sqrt(2)
+            self._quantum_single(q0, ((scale, scale), (scale, -scale)))
+        elif instruction.name == "qx":
+            self._quantum_single(q0, ((0, 1), (1, 0)))
+        elif instruction.name == "qs":
+            self._quantum_single(q0, ((1, 0), (0, 1j)))
+        elif instruction.name == "qt":
+            self._quantum_single(q0, ((1, 0), (0, cmath.exp(1j * math.pi / 4))))
+        elif instruction.name in {"qcx", "qswap"}:
+            self._require_qubit(q0)
+            self._require_qubit(q1)
+            if q0 == q1:
+                raise ValueError(f"{instruction.name} requires distinct qubits")
+            first_mask, second_mask = 1 << q0, 1 << q1
+            for basis in range(len(self.quantum_state)):
+                if instruction.name == "qcx" and basis & first_mask and not basis & second_mask:
+                    other = basis | second_mask
+                    self.quantum_state[basis], self.quantum_state[other] = self.quantum_state[other], self.quantum_state[basis]
+                elif instruction.name == "qswap" and not basis & first_mask and basis & second_mask:
+                    other = (basis | first_mask) & ~second_mask
+                    self.quantum_state[basis], self.quantum_state[other] = self.quantum_state[other], self.quantum_state[basis]
+        elif instruction.name == "qccx":
+            target = instruction.destination
+            for index in (q0, q1, target):
+                self._require_qubit(index)
+            if len({q0, q1, target}) != 3:
+                raise ValueError("qccx requires three distinct qubits")
+            target_mask = 1 << target
+            for basis in range(len(self.quantum_state)):
+                if (basis >> q0) & 1 and (basis >> q1) & 1 and not basis & target_mask:
+                    other = basis | target_mask
+                    self.quantum_state[basis], self.quantum_state[other] = self.quantum_state[other], self.quantum_state[basis]
+        elif instruction.name == "qmeasure":
+            self._require_qubit(q0)
+            destination = instruction.destination
+            mask = 1 << q0
+            probability_one = sum(abs(value) ** 2 for basis, value in enumerate(self.quantum_state) if basis & mask)
+            measured = int(self.random.random() < probability_one)
+            probability = probability_one if measured else 1 - probability_one
+            if probability <= 1e-15:
+                raise ArithmeticError("measurement selected a zero-probability branch")
+            scale = 1 / math.sqrt(probability)
+            for basis, value in enumerate(self.quantum_state):
+                if int(bool(basis & mask)) == measured:
+                    self.quantum_state[basis] = value * scale
+                else:
+                    self.quantum_state[basis] = 0j
+            self.set_register(f"x{destination}", measured)
+        else:  # pragma: no cover
+            raise ValueError(f"unsupported quantum custom instruction: {instruction.name}")
 
 # 简易功能测试
 if __name__ == "__main__":
