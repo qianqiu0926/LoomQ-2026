@@ -5,7 +5,7 @@ import unittest
 from loomq.emitters import emit_target
 from loomq.ir import QASMError, parse_qasm2
 from loomq.simulator import exact_probabilities, execute
-from loomq.verification import verify_translation
+from loomq.verification import certify_translation, verify_translation
 
 
 def qasm_for(gates, qubits=3):
@@ -74,6 +74,31 @@ class TranspilerTests(unittest.TestCase):
         self.assertEqual(sum(result["counts"].values()), 8191)
         self.assertEqual(result["bit_order"], "little")
         self.assertNotIn("is_mock", result["meta"])
+
+    def test_certificate_rejects_phase_bug_hidden_from_counts(self):
+        circuit = parse_qasm2(qasm_for(["h q[0];"], 1))
+        # S changes relative phase but leaves this circuit's computational-basis
+        # measurement distribution unchanged. A counts-only oracle would miss it.
+        bad_artifact = emit_target(circuit, "spinq").replace("measure q[0]", "s q[0];\nmeasure q[0]")
+        with self.assertRaisesRegex(ValueError, "state distance"):
+            certify_translation(circuit, bad_artifact, "spinq")
+
+    def test_certificate_rejects_semantically_cancelled_trace_injection(self):
+        circuit = parse_qasm2(qasm_for(["h q[0];"], 1))
+        bad_artifact = emit_target(circuit, "spinq").replace(
+            "measure q[0]", "x q[0];\nx q[0];\nmeasure q[0]"
+        )
+        with self.assertRaisesRegex(ValueError, "operation trace=False"):
+            certify_translation(circuit, bad_artifact, "spinq")
+
+    def test_verified_runtime_exposes_proof_receipt(self):
+        from loomq.pipeline import verified_run
+
+        result, _ = verified_run(qasm_for(["h q[0];"], 1), "braket", 101)
+        certificate = result["meta"]["translation_certificate"]
+        self.assertTrue(certificate["verified"])
+        self.assertEqual(certificate["equivalence"], "global-phase")
+        self.assertEqual(result["meta"]["executed_ir"], "independently-reparsed-target")
 
     def test_parser_rejects_ambiguous_or_unsafe_input(self):
         invalid = [

@@ -12,13 +12,13 @@ try:  # Package import from the repository root.
     from .loomq.emitters import emit_target
     from .loomq.hybrid import compile_hybrid_program
     from .loomq.ir import parse_qasm2
-    from .loomq.simulator import execute
+    from .loomq.pipeline import verified_run
 except ImportError:  # Direct evaluator.py execution from starter_kit/.
     from loomq.agent import chat as _agent_chat
     from loomq.emitters import emit_target
     from loomq.hybrid import compile_hybrid_program
     from loomq.ir import parse_qasm2
-    from loomq.simulator import execute
+    from loomq.pipeline import verified_run
 
 
 SUPPORTED_TARGETS = ("spinq", "originq", "braket")
@@ -31,11 +31,9 @@ def transpile(qasm_str: str, target: str) -> str:
 
 
 def run(qasm_str: str, target: str, shots: int) -> Dict[str, Any]:
-    """Execute a circuit and return the unified result schema from the rules."""
-    normalized_target = target.strip().lower() if isinstance(target, str) else ""
-    circuit = parse_qasm2(qasm_str)
-    target_ir = emit_target(circuit, normalized_target)
-    return execute(circuit, normalized_target, shots, target_ir)
+    """Certify, independently reparse, and execute the emitted target program."""
+    result, _ = verified_run(qasm_str, target, shots)
+    return result
 
 
 def agent_chat(prompt: str) -> str:

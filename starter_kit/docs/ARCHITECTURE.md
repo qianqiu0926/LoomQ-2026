@@ -27,9 +27,9 @@
 
 ## 4. Translation validation
 
-`verification.py` 不信任 emitter 内存对象，而是重新解析已生成的 SpinQ QASM 2、Braket QASM 3 和 OriginIR，再分别模拟测量分布。这个“翻译验证”边界能发现门名映射、参数序列化、寄存器展平和测量位序错误。
+`verification.py` 不信任 emitter 内存对象，而是重新解析已生成的 SpinQ QASM 2、Braket QASM 3 和 OriginIR。证书同时比较规范操作轨迹、测量映射、全局相位不变的完整状态向量和测量分布。这个“翻译验证”边界能发现门名映射、相位、参数序列化、寄存器展平和测量位序错误。
 
-测试再使用随机电路和逆门恒等式建立 metamorphic oracle。与只检查字符串快照相比，验证目标是“输出程序与输入程序的可观察分布一致”。
+测试再使用随机电路和逆门恒等式建立 metamorphic oracle，并专门注入“概率不变但相位错”和“额外门相互抵消”两类反例。`pipeline.py` 只在证书通过后执行独立回读的目标电路，并把证书收据写入 result meta。
 
 ## 5. L2 可信闭环
 
@@ -38,7 +38,8 @@
 - 已知目标族（Bell、GHZ、均匀叠加、基态）由确定性 builder 生成；
 - 其他 QASM 必须通过同一个 L1 parser；
 - 可计算目标分布会与状态向量结果比较；
-- 后端建议由模型抽取约束，但由 `backend_capabilities.json` 逐项筛选；
+- 后端建议由模型抽取语义，但用户原文中的明确硬约束会经本地规则受保护地投影回计划；
+- 最终候选只由 `backend_capabilities.json` 逐项筛选，回复显示原文约束轨迹和被覆写的模型字段；
 - JSON 或 QASM 失败最多反馈一次，避免无界重试和预算失控。
 
 系统每个 case 至少调用一次 `llm_client.chat_completion`，满足官方 L2 有效调用要求；缺少环境变量时在网络前失败且不回显任何 key。
@@ -60,6 +61,8 @@ Hybrid-QASM classical block 使用独立 tokenizer 与递归下降 parser，AST 
 |---|---|
 | QASM 参数代码注入 | AST 白名单，拒绝 Call/Attribute/Subscript |
 | Prompt injection 改写系统契约 | system contract 把用户文本定义为数据；最终仍由本地工具判定 |
+| LLM 遗漏/矛盾后端硬约束 | 受保护约束投影；已检出原文字段不可被模型覆盖 |
+| emitter 生成与执行对象脱钩 | 证明携带 pipeline 只执行独立回读目标电路 |
 | API key 泄露 | 只从环境读取；异常不包含请求头或 key |
 | Web 路径穿越 | 静态资源 `resolve()` 后限制在 assets 根目录 |
 | 超大 Web 请求 | 1 MiB 请求上限；shots 上限 |

@@ -8,11 +8,11 @@ LoomQ 不是把三个 SDK 包在三个 `if` 里。它先把 OpenQASM 2.0 解析�
 
 | 模块 | 交付 | 验证状态 |
 |---|---|---|
-| L1 | 12 门完整解析、三目标 IR、统一结果 Schema、无噪声状态向量模拟 | 公开 6/6；80 组随机电路三端往返 |
-| L2 | `agent_chat` 真实 OpenAI-compatible 调用、结构化计划、语法/语义自检、确定性后端筛选 | 本地兼容端点与三类任务测试通过 |
+| L1 | 12 门完整解析、三目标 IR、证明携带的目标回读执行、统一 Schema | 公开 6/6；80 组随机电路 × 3 端轨迹/全态/分布证书 |
+| L2 | 真实 OpenAI-compatible 调用、结构化计划、语义自检、原文硬约束投影、确定性后端筛选 | 本地兼容端点 + 敌意计划/错任务反例通过 |
 | L2 UX | 无依赖 Web UI + CLI、概率图、概念解释、错误恢复、移动端与键盘支持 | 桌面/390px 浏览器实测通过 |
 | L3 | 递归下降解析、嵌套 `if/else`、表达式、RISC-V 代码生成 | 80 组程序、320 个测量分支穷举通过 |
-| Bonus | 32 位 RISC-V `custom-0` 量子指令、解码执行、测量坍缩、端到端编译 | Bell 100 种种子关联性 + CCX 测试通过 |
+| Bonus | 32 位 RISC-V `custom-0` 两 profile、11 指令、测量坍缩、参数门误差证书 | Bell 100 seeds + CCX + `RY/RZ/CU1` 末态对照 |
 
 真机证据必须来自赛程窗口内真实平台 job ID。本仓库**不伪造、不把本地模拟器冒充真机**；申请真机分时按 [`evidence/README.md`](evidence/README.md) 补入可追溯材料。
 
@@ -61,7 +61,8 @@ flowchart LR
     T -->|电路| P["QASM 严格解析"]
     P --> S["状态向量语义验证"]
     S -->|失败诊断| M
-    T -->|后端| C["官方能力表确定性筛选"]
+    T -->|后端| G["原文硬约束受保护投影"]
+    G --> C["官方能力表确定性筛选"]
     S --> A["可解释回答"]
     C --> A
 ```
@@ -78,19 +79,22 @@ flowchart TD
     SP --> TV["目标 IR 独立回译"]
     OR --> TV
     BR --> TV
-    TV --> EQ["测量分布等价验证"]
-    IR --> SIM["状态向量模拟 + little bit order"]
+    TV --> EQ["轨迹 + 全态 + 测量证书"]
+    EQ --> EX["执行回读后的目标电路"]
+    EX --> SIM["状态向量模拟 + little bit order"]
 ```
 
 关键不变量：
 
 - 只接受题面 12 门，参数表达式通过受限 AST 求值，拒绝任意代码执行。
 - 多寄存器统一展平，但目标输出和 `c[n-1]…c[0]` 位序保持可追溯。
-- 三个 emitter 只读同一个 IR；目标 IR 验证器会重新解析文本边界。
+- 三个 emitter 只读同一个 IR；目标 IR 独立回读后必须通过规范操作轨迹、全局相位不变末态、测量映射和分布证书。
+- `run()` 实际执行回读后的目标电路，收据用 SHA-256 绑定源 IR、目标文本和证书。
+- L2 中被本地规则检出的用户硬约束不能被模型遗漏或矛盾值覆盖。
 - 模拟后检查归一化，使用最大余数法把精确概率转为恰好等于 `shots` 的整数 counts。
 - Hybrid-QASM 用真实语法树编译；临时寄存器最终清零，不污染用户 `r1..r9` 结果。
 
-更完整的设计见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，科学与开源依据见 [`docs/RESEARCH.md`](docs/RESEARCH.md)，测试证据见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
+更完整的设计见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，原创命题与证明草图见 [`docs/THEORY.md`](docs/THEORY.md)，缺点修复与真实剩余边界见 [`docs/OPTIMIZATION_AUDIT.md`](docs/OPTIMIZATION_AUDIT.md)，科学与开源依据见 [`docs/RESEARCH.md`](docs/RESEARCH.md)，测试证据见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
 
 ## CLI
 
@@ -104,7 +108,7 @@ python3 -m loomq riscv FILE
 
 ## 自定义量子 RISC-V
 
-LoomQ 使用标准 RISC-V `custom-0` 主 opcode `0x0B`，定义 `QH/QX/QS/QT/QCX/QSWAP/QCCX/QMEASURE`。它不是文本占位符：`riscv_emulator.py` 会从 `.word 0x????????` 解码 32 位字段、演化量子态，并在测量时按 Born 概率坍缩。
+LoomQ 使用 RISC-V 官方为扩展保留的 `custom-0` 主 opcode `0x0B`。`funct7=0` 定义 `QH/QX/QS/QT/QCX/QSWAP/QCCX/QMEASURE`，`funct7=1` 定义 `QRY/QRZ/QCU1`。参数以经典寄存器中的有符号微弧度传递，角度量化误差不超过 0.5 μrad。`riscv_emulator.py` 会从 `.word 0x????????` 解码、演化量子态，并在测量时按 Born 概率坍缩。
 
 ```bash
 python3 -m loomq riscv circuits/bell.qasm
@@ -121,7 +125,8 @@ loomq/
   ir.py                       OpenQASM 2 parser + typed IR
   emitters.py                 三目标代码生成
   simulator.py                状态向量与统一结果
-  verification.py             独立目标 IR 回译验证
+  verification.py             独立目标 IR 回译与翻译证书
+  pipeline.py                 发证后执行回读目标
   agent.py                    LLM 计划 + 本地工具闭环
   hybrid.py                   Hybrid-QASM parser/compiler
   quantum_riscv.py            custom-0 编解码与 QASM 汇编
@@ -138,6 +143,8 @@ docs/                         规划、架构、研究、验证、指令规范
 - L2 正式评分必须由组委会注入模型服务；没有 `LOOMQ_LLM_*` 时立即给出不含密钥的错误。
 - Web UI 默认只监听 `127.0.0.1`，不上传 QASM，不读取浏览器存储。
 - 本提交没有声称任何真机 job；真机加分取决于外部平台注册、额度、排队与可核验回执。
+- 全状态检查使用 binary64，操作轨迹精确相等才是当前无优化 emitter 的主证据；本项目不声称完成了通用量子算子符号判定。
+- L2 的已知态族有确定性语义 oracle；任意未知意图只能保证形式可执行，不伪称自然语言意图已被形式化证明。
 
 ## 为谁而做
 

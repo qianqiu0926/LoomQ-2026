@@ -7,10 +7,8 @@ import json
 from pathlib import Path
 
 from .agent import chat
-from .emitters import emit_target
-from .ir import parse_qasm2
+from .pipeline import verified_run
 from .quantum_riscv import assemble_qasm
-from .simulator import execute
 from .web import serve
 
 
@@ -33,9 +31,8 @@ def _bars(counts: dict[str, int], shots: int) -> str:
 
 
 def _run(qasm: str, target: str, shots: int) -> dict:
-    circuit = parse_qasm2(qasm)
-    artifact = emit_target(circuit, target)
-    return execute(circuit, target, shots, artifact)
+    result, _ = verified_run(qasm, target, shots)
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:

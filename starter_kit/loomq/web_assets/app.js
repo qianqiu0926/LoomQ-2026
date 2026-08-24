@@ -56,7 +56,11 @@ function render(data) {
   });
   byId("empty-state").hidden = true;
   histogram.hidden = false;
-  byId("run-meta").innerHTML = `<div><dt>状态</dt><dd>验证通过</dd></div><div><dt>后端</dt><dd>${backend}</dd></div><div><dt>位序</dt><dd>${bitOrder}（右侧 c[0]）</dd></div><div><dt>深度</dt><dd>${meta.depth}</dd></div>`;
+  const certificate = meta.translation_certificate;
+  const proof = certificate?.verified
+    ? `全态等价 · ${certificate.certificate_sha256.slice(0, 10)}…`
+    : "未生成证书";
+  byId("run-meta").innerHTML = `<div><dt>状态</dt><dd>目标 IR 已验证执行</dd></div><div><dt>翻译证书</dt><dd>${proof}</dd></div><div><dt>后端</dt><dd>${backend}</dd></div><div><dt>位序</dt><dd>${bitOrder}（右侧 c[0]）</dd></div><div><dt>深度</dt><dd>${meta.depth}</dd></div>`;
   byId("raw-output").textContent = `${data.reply ? `${data.reply}\n\n` : ""}--- Target IR ---\n${data.target_ir || "（本次回答不是电路）"}\n\n--- Result ---\n${JSON.stringify(data.result, null, 2)}`;
 }
 
@@ -72,7 +76,7 @@ async function withBusy(button, label, action) {
 byId("run-circuit").addEventListener("click", (event) => withBusy(event.currentTarget, "正在验证…", async () => {
   const data = await request("/api/run", payload());
   render(data);
-  announce("运行成功：语法、量子态和结果 Schema 均已验证。", false);
+  announce("运行成功：目标 IR 回读、全状态等价和结果 Schema 均已验证。", false);
   byId("results-title").scrollIntoView({ behavior: "smooth" });
 }));
 

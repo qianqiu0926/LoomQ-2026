@@ -81,6 +81,22 @@ class HybridCompilerTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(HybridSyntaxError):
                 compile_hybrid_program(source)
 
+    def test_expression_reuses_two_remaining_scratch_registers(self):
+        source = '''OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[20];
+creg c[20];
+measure q -> c;
+classical { r1 = 1 + 2 + 3 - 4; r2 = -r1; }
+'''
+        _, assembly = compile_hybrid_program(source)
+        emulator = TinyRISCVEmulator()
+        emulator.load_program(assembly)
+        state = emulator.execute()
+        self.assertEqual(state.get("x1"), 2)
+        self.assertEqual(state.get("x2"), -2)
+        self.assertFalse(any(name in state for name in ("x30", "x31")))
+
 
 if __name__ == "__main__":
     unittest.main()

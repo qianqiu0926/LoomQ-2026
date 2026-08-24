@@ -45,7 +45,7 @@
 端到端测试命令：python3 -m unittest tests.test_quantum_riscv -v
 ```
 
-三项齐全：32 位 `custom-0` 规格、`.word` 解码/量子执行、QASM→编码→Bell/CCX 测试。
+三项齐全：32 位 `custom-0` 两 profile 规格、`.word` 解码/量子执行、QASM→编码→Bell/CCX/参数门测试。实现覆盖 8 种离散指令与 `QRY/QRZ/QCU1`，后三者有 0.5 μrad 角度量化界和端到端态距离检查。
 
 ## 新手引导与视觉叙事 Bonus
 

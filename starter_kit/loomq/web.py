@@ -11,9 +11,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .agent import chat
-from .emitters import emit_target
-from .ir import parse_qasm2
-from .simulator import execute
+from .pipeline import verified_run
 
 
 ASSETS = Path(__file__).with_name("web_assets")
@@ -31,9 +29,7 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
     shots = int(shots)
     if not 1 <= shots <= 1_000_000:
         raise ValueError("shots 必须在 1 到 1,000,000 之间。")
-    circuit = parse_qasm2(qasm)
-    artifact = emit_target(circuit, target)
-    result = execute(circuit, target, shots, artifact)
+    result, artifact = verified_run(qasm, target, shots)
     return {"result": result, "target_ir": artifact}
 
 

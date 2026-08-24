@@ -19,11 +19,20 @@
 
 ## 正确性与测试
 
-1. [CertiQ](https://arxiv.org/abs/1908.08963) 用量子电路 calculus 和自动化条件验证真实编译 pass。**采用**：以语义等价为目标，而不是快照字符串相同。
-2. [Giallar](https://arxiv.org/abs/2205.00661) 自动验证编译 pass 保持量子电路语义。**采用**：每个目标 IR 重新解析并比较分布。
-3. [MorphQ](https://arxiv.org/abs/2206.01111) 用随机程序和量子特有 metamorphic relation 缓解测试 oracle 问题。**采用**：随机白名单电路、逆门关系、三目标往返。
+1. [Translation Validation](https://doi.org/10.1007/BFb0054170) 提出不证明整个 compiler，而对每次编译结果做检查。**采用**：每次 `run()` 都独立回读目标文本并生成收据。
+2. [Proof-Carrying Code](https://doi.org/10.1145/263699.263712) 建立“验证证据后再接受不可信代码”的经典边界。**启发**：运行结果携带可重算的翻译证书；但 LoomQ 收据不等于通用 PCC 形式证明。
+3. [CertiQ](https://arxiv.org/abs/1908.08963) 用量子电路 calculus 和自动化条件验证真实编译 pass。**采用**：以语义等价为目标，而不是快照字符串相同。
+4. [Giallar](https://arxiv.org/abs/2205.00661) 自动验证编译 pass 保持量子电路语义。**采用**：每个目标 IR 重新解析并检查操作轨迹、全态、测量映射与分布。
+5. [Verifying Results of the IBM Qiskit Quantum Circuit Compilation Flow](https://arxiv.org/abs/2009.02376) 针对真实量子编译流做专用等价检查。**采用**：利用当前 emitter 不优化的特性，加入线性成本的规范操作轨迹证明。
+6. [Equivalence Checking of Quantum Circuits by Model Counting](https://arxiv.org/abs/2403.18813) 展示通用量子电路等价检查的复杂性与符号方法。**边界**：LoomQ 不声称实现了通用符号判定器；它针对发布的无优化直线 emitter 证明精确轨迹保持。
+7. [MorphQ](https://arxiv.org/abs/2206.01111) 用随机程序和量子特有 metamorphic relation 缓解测试 oracle 问题。**采用**：随机白名单电路、逆门关系、相位反例、抵消门反例和三目标往返。
 
 完全形式化验证超出本赛题规模；本实现采用可审计的 translation validation、已知恒等式和随机变形测试组合，并明确记录这个边界。
+
+## 自定义指令与数值契约
+
+1. [RISC-V Unprivileged ISA opcode map](https://docs.riscv.org/reference/isa/unpriv/rv-32-64g.html) 明确说明 `custom-0..3` 会为自定义扩展保留，而 `reserved` opcode 不应占用。**采用**：使用 `custom-0=0x0B`，对未定义 `funct7/funct3` 组合 fail-closed。
+2. 参数门不盲目追求“可编码”：量化步长、周期归一化、角度寄存器 ABI 和算子误差界必须一起公布。推导见 [`THEORY.md`](THEORY.md)。
 
 ## LLM 生成的可靠性
 

@@ -7,10 +7,41 @@ and measurement/bit-order mistakes at the serialization boundary.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import re
+from dataclasses import asdict, dataclass
 
 from .ir import Circuit, QASMError, parse_qasm2, strip_comments
-from .simulator import exact_probabilities
+from .simulator import exact_probabilities, statevector
+
+
+@dataclass(frozen=True)
+class TranslationCertificate:
+    """Machine-checkable receipt for one source-to-target translation."""
+
+    target: str
+    source_ir_sha256: str
+    target_ir_sha256: str
+    operation_trace_equal: bool
+    measurement_map_equal: bool
+    statevector_distance: float
+    probability_delta: float
+    tolerance: float
+    certificate_sha256: str
+
+    @property
+    def verified(self) -> bool:
+        return (
+            self.operation_trace_equal
+            and self.measurement_map_equal
+            and self.statevector_distance <= self.tolerance
+            and self.probability_delta <= self.tolerance
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        return {**asdict(self), "verified": self.verified, "equivalence": "global-phase"}
 
 
 def parse_spinq(text: str) -> Circuit:
@@ -110,9 +141,106 @@ def distribution_delta(left: Circuit, right: Circuit) -> float:
     return max((abs(first.get(key, 0.0) - second.get(key, 0.0)) for key in set(first) | set(second)), default=0.0)
 
 
-def verify_translation(source: Circuit, artifact: str, target: str, tolerance: float = 1e-11) -> float:
+def _measurement_map(circuit: Circuit) -> tuple[tuple[int, int], ...]:
+    from .ir import Measure
+
+    return tuple(
+        (circuit.qubit_index(operation.qubit), circuit.cbit_index(operation.cbit))
+        for operation in circuit.operations
+        if isinstance(operation, Measure)
+    )
+
+
+def _operation_trace(circuit: Circuit) -> tuple[tuple[object, ...], ...]:
+    """Register-name-independent exact trace for the non-optimizing emitters."""
+    from .ir import Gate, Measure
+
+    trace: list[tuple[object, ...]] = []
+    for operation in circuit.operations:
+        if isinstance(operation, Gate):
+            trace.append(
+                (
+                    "gate",
+                    operation.name,
+                    tuple(circuit.qubit_index(ref) for ref in operation.qubits),
+                    tuple(value.hex() for value in operation.parameters),
+                )
+            )
+        elif isinstance(operation, Measure):
+            trace.append(
+                (
+                    "measure",
+                    circuit.qubit_index(operation.qubit),
+                    circuit.cbit_index(operation.cbit),
+                )
+            )
+    return tuple(trace)
+
+
+def statevector_distance(left: Circuit, right: Circuit) -> float:
+    """Return pure-state Euclidean distance minimized over global phase."""
+    first, second = statevector(left), statevector(right)
+    if len(first) != len(second):
+        return 2.0
+    overlap = sum(a.conjugate() * b for a, b in zip(first, second))
+    if abs(overlap) <= 1e-300:
+        return math.sqrt(2.0)
+    # Direct phase alignment avoids catastrophic cancellation in sqrt(2-2|overlap|).
+    phase = overlap.conjugate() / abs(overlap)
+    return math.sqrt(sum(abs(a - phase * b) ** 2 for a, b in zip(first, second)))
+
+
+def _circuit_digest(circuit: Circuit) -> str:
+    payload = {
+        "qregs": list(circuit.qregs.items()),
+        "cregs": list(circuit.cregs.items()),
+        "operations": [repr(operation) for operation in circuit.operations],
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def certify_translation(
+    source: Circuit,
+    artifact: str,
+    target: str,
+    tolerance: float = 1e-11,
+) -> tuple[Circuit, TranslationCertificate]:
+    """Reparse target text independently and issue a fail-closed equivalence receipt."""
     translated = parse_target(artifact, target)
-    delta = distribution_delta(source, translated)
-    if delta > tolerance:
-        raise ValueError(f"{target} translation changes measurement probabilities (max delta {delta:g})")
-    return delta
+    trace_equal = (
+        source.total_qubits == translated.total_qubits
+        and source.total_cbits == translated.total_cbits
+        and _operation_trace(source) == _operation_trace(translated)
+    )
+    map_equal = _measurement_map(source) == _measurement_map(translated)
+    vector_delta = statevector_distance(source, translated)
+    probability_delta = distribution_delta(source, translated)
+    fields: dict[str, object] = {
+        "target": target,
+        "source_ir_sha256": _circuit_digest(source),
+        "target_ir_sha256": hashlib.sha256(artifact.encode("utf-8")).hexdigest(),
+        "operation_trace_equal": trace_equal,
+        "measurement_map_equal": map_equal,
+        "statevector_distance": vector_delta,
+        "probability_delta": probability_delta,
+        "tolerance": tolerance,
+    }
+    receipt = json.dumps(fields, separators=(",", ":"), sort_keys=True, allow_nan=False)
+    certificate = TranslationCertificate(
+        **fields,
+        certificate_sha256=hashlib.sha256(receipt.encode("utf-8")).hexdigest(),
+    )
+    if not certificate.verified:
+        raise ValueError(
+            f"{target} translation certificate failed "
+            f"(operation trace={trace_equal}, measurement map={map_equal}, state distance={vector_delta:g}, "
+            f"probability delta={probability_delta:g})"
+        )
+    return translated, certificate
+
+
+def verify_translation(source: Circuit, artifact: str, target: str, tolerance: float = 1e-11) -> float:
+    """Compatibility wrapper returning the strongest numeric certificate error."""
+    _, certificate = certify_translation(source, artifact, target, tolerance)
+    return max(certificate.statevector_distance, certificate.probability_delta)

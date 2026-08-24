@@ -12,9 +12,9 @@ import random
 from typing import Dict, List, Tuple, Any
 
 try:
-    from .loomq.quantum_riscv import decode as decode_quantum_instruction
+    from .loomq.quantum_riscv import ANGLE_SCALE, decode as decode_quantum_instruction
 except ImportError:
-    from loomq.quantum_riscv import decode as decode_quantum_instruction
+    from loomq.quantum_riscv import ANGLE_SCALE, decode as decode_quantum_instruction
 
 class TinyRISCVEmulator:
     def __init__(self, seed: int = 0):
@@ -210,6 +210,26 @@ class TinyRISCVEmulator:
             self._quantum_single(q0, ((1, 0), (0, 1j)))
         elif instruction.name == "qt":
             self._quantum_single(q0, ((1, 0), (0, cmath.exp(1j * math.pi / 4))))
+        elif instruction.name in {"qry", "qrz"}:
+            angle = self.registers[instruction.destination] / ANGLE_SCALE
+            if instruction.name == "qry":
+                cosine, sine = math.cos(angle / 2), math.sin(angle / 2)
+                self._quantum_single(q0, ((cosine, -sine), (sine, cosine)))
+            else:
+                self._quantum_single(
+                    q0,
+                    ((cmath.exp(-0.5j * angle), 0), (0, cmath.exp(0.5j * angle))),
+                )
+        elif instruction.name == "qcu1":
+            self._require_qubit(q0)
+            self._require_qubit(q1)
+            if q0 == q1:
+                raise ValueError("qcu1 requires distinct qubits")
+            angle = self.registers[instruction.destination] / ANGLE_SCALE
+            phase = cmath.exp(1j * angle)
+            for basis in range(len(self.quantum_state)):
+                if (basis >> q0) & 1 and (basis >> q1) & 1:
+                    self.quantum_state[basis] *= phase
         elif instruction.name in {"qcx", "qswap"}:
             self._require_qubit(q0)
             self._require_qubit(q1)

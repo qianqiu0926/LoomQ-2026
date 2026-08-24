@@ -272,6 +272,9 @@ class RiscVCompiler:
             return f"x{10 + value.index}", False
         if isinstance(value, UnaryMinus):
             source, owned = self.expression(value.operand)
+            if owned:
+                self.lines.append(f"sub {source}, x0, {source}")
+                return source, True
             target = self.temps.acquire()
             self.lines.append(f"sub {target}, x0, {source}")
             self.temps.release(source, owned)
@@ -279,11 +282,20 @@ class RiscVCompiler:
         if isinstance(value, BinaryExpression):
             left, left_owned = self.expression(value.left)
             right, right_owned = self.expression(value.right)
-            target = self.temps.acquire()
             operation = "add" if value.operator == "+" else "sub"
+            # Reuse a dead expression temporary. This lowers peak scratch
+            # pressure from three registers to two for literal-heavy trees.
+            if left_owned:
+                target = left
+            elif right_owned:
+                target = right
+            else:
+                target = self.temps.acquire()
             self.lines.append(f"{operation} {target}, {left}, {right}")
-            self.temps.release(left, left_owned)
-            self.temps.release(right, right_owned)
+            if left != target:
+                self.temps.release(left, left_owned)
+            if right != target:
+                self.temps.release(right, right_owned)
             return target, True
         raise TypeError(f"unknown expression: {value!r}")
 
@@ -331,6 +343,8 @@ def compile_hybrid_program(source: str) -> tuple[list[str], str]:
         circuit = parse_qasm2(quantum_source)
     except QASMError as exc:
         raise HybridSyntaxError(f"invalid quantum portion: {exc}") from exc
+    if circuit.total_cbits > 22:
+        raise HybridSyntaxError("Hybrid RISC-V mapping supports at most 22 classical measurement bits")
     statements = ClassicalParser(classical_source).parse()
     assembly = RiscVCompiler(circuit.total_cbits).compile(statements)
     return circuit.quantum_instruction_lines(), assembly

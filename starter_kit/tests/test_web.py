@@ -24,6 +24,10 @@ h q[0]; cx q[0], q[1]; measure q -> c;
         response = _run_payload({"qasm": qasm, "target": "originq", "shots": 4096})
         self.assertEqual(response["result"]["counts"], {"00": 2048, "11": 2048})
         self.assertTrue(response["target_ir"].startswith("QINIT 2\nCREG 2"))
+        certificate = response["result"]["meta"]["translation_certificate"]
+        self.assertTrue(certificate["verified"])
+        self.assertTrue(certificate["operation_trace_equal"])
+        self.assertEqual(response["result"]["meta"]["executed_ir"], "independently-reparsed-target")
 
 
 if __name__ == "__main__":

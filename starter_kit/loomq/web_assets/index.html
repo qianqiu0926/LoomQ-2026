@@ -30,7 +30,7 @@
         <img src="/icons/soft-accessibility-person.png" alt="" class="hero-icon">
         <ol>
           <li><b>说意图</b><span>不用会 QASM</span></li>
-          <li><b>做验证</b><span>语法 + 状态向量</span></li>
+          <li><b>做验证</b><span>目标回读 + 等价证书</span></li>
           <li><b>看结果</b><span>概率不是玄学</span></li>
         </ol>
       </div>
@@ -98,7 +98,7 @@ measure q -&gt; c;</textarea>
     </section>
 
     <section class="principles" aria-label="设计原则">
-      <article><span aria-hidden="true">✓</span><h3>先验证，再回答</h3><p>模型输出必须通过本地语法和量子态验证。</p></article>
+      <article><span aria-hidden="true">✓</span><h3>先验证，再执行</h3><p>目标 IR 必须独立回读并通过全状态等价证书。</p></article>
       <article><span aria-hidden="true">↔</span><h3>一次编写，三端输出</h3><p>同一个类型化 IR 生成 SpinQ、OriginQ、Braket。</p></article>
       <article><span aria-hidden="true">◎</span><h3>错误可恢复</h3><p>不给神秘报错，明确告诉你下一步如何修复。</p></article>
     </section>

@@ -99,6 +99,114 @@ def _as_string_list(value: Any) -> list[str]:
     return [str(item).strip().lower() for item in value if str(item).strip()]
 
 
+def _explicit_backend_constraints(prompt: str) -> tuple[dict[str, Any], list[str]]:
+    """Extract only high-precision hard constraints stated in the user text."""
+    lowered = prompt.lower()
+    constraints: dict[str, Any] = {}
+    trace: list[str] = []
+
+    qubit_values: list[int] = []
+    for match in re.finditer(r"(\d+)\s*(?:个|枚)?\s*(?:量子)?(?:比特|qubits?)", lowered):
+        context = lowered[max(0, match.start() - 12) : min(len(lowered), match.end() + 12)]
+        if re.search(r"最多|至多|不超过|以内|以下|at most|or fewer|maximum", context):
+            continue
+        qubit_values.append(int(match.group(1)))
+    if qubit_values:
+        minimum = max(qubit_values)
+        constraints["min_qubits"] = minimum
+        trace.append(f"min_qubits≥{minimum}")
+
+    real_hardware = bool(re.search(r"真机|真实量子硬件|量子硬件|\bqpu\b|real[- ]?hardware", lowered))
+    reject_simulator = bool(re.search(r"不要模拟器|非模拟器|no simulator|without (?:a )?simulator", lowered))
+    simulator = bool(re.search(r"模拟器|simulator", lowered)) and not reject_simulator
+    if real_hardware or reject_simulator:
+        constraints["kinds"] = ["qpu"]
+        trace.append("kind=qpu")
+    elif simulator:
+        constraints["kinds"] = ["simulator"]
+        trace.append("kind=simulator")
+
+    if re.search(r"零排队|无需排队|不排队|免排队|zero[- ]?queue|no (?:waiting|queue)|without (?:a )?(?:wait|queue)", lowered):
+        constraints["queue"] = "none"
+        trace.append("queue=none")
+    paid = bool(re.search(r"不免费|必须付费|需要付费|收费后端|not free|paid only|must pay", lowered))
+    if paid:
+        constraints["costs"] = ["paid"]
+        trace.append("cost=paid")
+    elif re.search(r"免费|不付费|无需付费|免费额度|\bfree\b|no payment|without payment", lowered):
+        constraints["costs"] = ["free", "free_quota"]
+        trace.append("cost∈{free,free_quota}")
+    if re.search(r"无需账号|不要账号|免账号|免登录|无需登录|no (?:account|login)|without (?:an )?(?:account|login)", lowered):
+        constraints["requires_account"] = False
+        trace.append("requires_account=false")
+
+    platforms = []
+    aliases = {
+        "spinq": r"\bspinq\b|量旋",
+        "originq": r"\boriginq\b|本源(?:量子)?",
+        "braket": r"\bbraket\b|\baws\b",
+    }
+    excluded_prefix = r"(?:不要|不用|排除|no|without|not)\s*(?:use|using)?\s*$"
+    excluded: set[str] = set()
+    for platform, pattern in aliases.items():
+        mentions = list(re.finditer(pattern, lowered))
+        if any(
+            re.search(excluded_prefix, lowered[max(0, item.start() - 16) : item.start()])
+            for item in mentions
+        ):
+            excluded.add(platform)
+        elif mentions:
+            platforms.append(platform)
+    if excluded and not platforms:
+        platforms = sorted(set(aliases) - excluded)
+    if platforms:
+        constraints["platforms"] = platforms
+        trace.append("platform∈{" + ",".join(platforms) + "}")
+    return constraints, trace
+
+
+def _guard_backend_plan(plan: dict[str, Any], prompt: str) -> dict[str, Any]:
+    """Project the model plan onto trusted user-text constraints."""
+    guarded = dict(plan)
+    raw = plan.get("backend_constraints")
+    model = dict(raw) if isinstance(raw, dict) else {}
+    explicit, trace = _explicit_backend_constraints(prompt)
+    overrides: list[str] = []
+
+    try:
+        model_minimum = max(0, int(model.get("min_qubits") or 0))
+    except (TypeError, ValueError):
+        model_minimum = 0
+    if "min_qubits" in explicit:
+        if model_minimum != explicit["min_qubits"]:
+            overrides.append("min_qubits")
+        model["min_qubits"] = explicit["min_qubits"]
+    else:
+        model["min_qubits"] = model_minimum
+
+    for field in ("kinds", "costs", "platforms"):
+        user_values = set(_as_string_list(explicit.get(field)))
+        model_values = set(_as_string_list(model.get(field)))
+        if not user_values:
+            continue
+        if model_values != user_values:
+            overrides.append(field)
+        model[field] = sorted(user_values)
+
+    for field in ("queue", "requires_account"):
+        if field not in explicit:
+            continue
+        current = model.get(field)
+        if current != explicit[field]:
+            overrides.append(field)
+        model[field] = explicit[field]
+
+    guarded["backend_constraints"] = model
+    guarded["_guard_overrides"] = overrides
+    guarded["_guard_trace"] = trace
+    return guarded
+
+
 def _select_backends(plan: dict[str, Any]) -> str:
     constraints = plan.get("backend_constraints")
     constraints = constraints if isinstance(constraints, dict) else {}
@@ -137,11 +245,20 @@ def _select_backends(plan: dict[str, Any]) -> str:
     if preferred:
         candidates.sort(key=lambda item: (item["id"] not in preferred, item["id"]))
 
-    explanation = str(plan.get("explanation") or "已按官方能力表逐项核对约束。").strip()
+    # A model explanation is untrusted prose and may contradict the guarded
+    # plan even when selection is correct. Generate this statement locally.
+    explanation = "已按官方能力表逐项核对并交集全部有效约束。"
+    trace = _as_string_list(plan.get("_guard_trace"))
+    overrides = _as_string_list(plan.get("_guard_overrides"))
+    proof = ""
+    if trace:
+        proof = "\n\n约束护栏轨迹（来自用户原文）：" + "；".join(trace) + "。"
+    if overrides:
+        proof += " 已拒绝模型对这些字段的遗漏/矛盾值：" + ", ".join(overrides) + "。"
     if not candidates:
         return (
             "当前官方能力表中没有同时满足全部约束的后端。"
-            "建议减少比特数、允许排队，或放宽费用/真机条件。\n\n" + explanation
+            "建议减少比特数、允许排队，或放宽费用/真机条件。\n\n" + explanation + proof
         )
     primary = candidates[0]
     alternatives = ", ".join(item["id"] for item in candidates[1:])
@@ -151,7 +268,7 @@ def _select_backends(plan: dict[str, Any]) -> str:
     )
     if alternatives:
         answer += f" 同样满足约束的备选：{alternatives}。"
-    return answer + "\n\n" + explanation
+    return answer + "\n\n" + explanation + proof
 
 
 def _integer(value: Any, default: int) -> int:
@@ -247,10 +364,11 @@ def _program_response(plan: dict[str, Any], prompt: str) -> str:
     try:
         circuit = parse_qasm2(candidate)
         candidate = emit_spinq(circuit)
+        observed = exact_probabilities(circuit)
     except (QASMError, ValueError) as first_error:
         retry = _ask_for_plan(
             prompt
-            + "\n\nThe previous generated QASM failed the local parser with: "
+            + "\n\nThe previous generated QASM failed local syntax/execution validation with: "
             + str(first_error)
             + ". Return a corrected complete program."
         )
@@ -258,9 +376,9 @@ def _program_response(plan: dict[str, Any], prompt: str) -> str:
         candidate = _build_known_program(intent) or str(retry.get("qasm") or "").strip()
         circuit = parse_qasm2(candidate)
         candidate = emit_spinq(circuit)
+        observed = exact_probabilities(circuit)
 
     expected = _expected(intent, candidate)
-    observed = exact_probabilities(parse_qasm2(candidate))
     if expected is not None and _semantic_delta(observed, expected) > 1e-10:
         deterministic = _build_known_program(intent)
         if deterministic is None:
@@ -287,8 +405,14 @@ def chat(prompt: str) -> str:
         raise ValueError("prompt must be a non-empty string")
     plan = _ask_for_plan(prompt.strip())
     task = str(plan.get("task") or "").strip().lower()
+    explicit, _ = _explicit_backend_constraints(prompt)
+    backend_request = bool(
+        re.search(r"后端|平台|推荐|选择|哪个|backend|platform|recommend|which one", prompt, re.IGNORECASE)
+    )
+    if backend_request and explicit:
+        task = "backend_selection"
     if task == "backend_selection":
-        return _select_backends(plan)
+        return _select_backends(_guard_backend_plan(plan, prompt.strip()))
     if task == "quantum_program":
         return _program_response(plan, prompt.strip())
     raise RuntimeError("model plan did not select a supported LoomQ task")
